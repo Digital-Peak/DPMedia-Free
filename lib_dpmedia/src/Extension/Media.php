@@ -69,6 +69,11 @@ class Media extends CMSPlugin implements SubscriberInterface, ProviderInterface,
 
 	public function storeRefreshToken(OAuthCallbackEvent $event): void
 	{
+		// The event is triggered for all loaded filesystem plugins, only handle the own one
+		if ($event->getContext() !== 'dp' . $this->name) {
+			return;
+		}
+
 		$uri = isset($_SERVER['HTTP_HOST']) ? Uri::getInstance() : Uri::getInstance('http://localhost');
 		if (filter_var($uri->getHost(), FILTER_VALIDATE_IP)) {
 			$uri->setHost('localhost');
@@ -77,14 +82,22 @@ class Media extends CMSPlugin implements SubscriberInterface, ProviderInterface,
 
 		$event->setArgument('result', ['action' => 'redirect', 'redirect_uri' => $this->getSafeRedirectUrl((string)($_COOKIE['dp_url'] ?? ''), $currentHost)]);
 
-		// OAuth2 based providers complete the flow with a "code" parameter. Make sure this callback
-		// was actually initiated by the current browser and not forged/replayed by a third party.
-		if ($event->getInput()->getString('code', '') !== '') {
-			$state = $event->getInput()->getString('state', '');
-			if ($state === '' || !hash_equals((string)($_COOKIE['dp_state'] ?? ''), $state)) {
-				setcookie('dp_state', '', ['expires' => time() - 3600]);
-				return;
-			}
+		// Storing a new folder changes the plugin configuration
+		if (!$this->canEditConfiguration()) {
+			$event->setArgument('result', [
+				'action'       => 'redirect',
+				'redirect_uri' => 'index.php?option=com_media',
+				'message'      => $this->getApplication() instanceof CMSApplicationInterface ? $this->getApplication()->getLanguage()->_('JERROR_ALERTNOAUTHOR') : '',
+				'message_type' => 'error'
+			]);
+			return;
+		}
+
+		// Make sure this callback was actually initiated by the current browser and not forged/replayed by a third party
+		$state = $event->getInput()->getString('state', '');
+		if ($state === '' || !hash_equals((string)($_COOKIE['dp_state'] ?? ''), $state)) {
+			$this->clearCookie('dp_state');
+			return;
 		}
 
 		$uri = $uri->toString(['scheme', 'host', 'port', 'path']) . '?option=com_media&task=plugin.oauthcallback&plugin=dp' . $this->name;
@@ -104,6 +117,9 @@ class Media extends CMSPlugin implements SubscriberInterface, ProviderInterface,
 			$params[str_replace('dp_', '', $key)] = $value;
 		}
 		$folder = $this->getFolderConfiguration($uri, $params);
+		if (!$folder instanceof \stdClass) {
+			return;
+		}
 
 		for ($i = 10; $i < 1000; $i++) {
 			if (isset($folders->{'__field' . $i})) {
@@ -125,8 +141,38 @@ class Media extends CMSPlugin implements SubscriberInterface, ProviderInterface,
 
 		// Clear cookies (dp_url and dp_state are cleared here too since they match the "dp_" prefix)
 		foreach (array_keys($params) as $key) {
-			setcookie('dp_' . $key, '', ['expires' => time() - 3600]);
+			$this->clearCookie('dp_' . $key);
 		}
+	}
+
+	/**
+	 * Sets a short living, http only cookie for the OAuth flow on the current path.
+	 */
+	protected function setFlowCookie(string $name, string $value): void
+	{
+		setcookie($name, $value, $this->getCookieOptions(time() + 600));
+	}
+
+	/**
+	 * Removes the cookie with the given name.
+	 */
+	protected function clearCookie(string $name): void
+	{
+		setcookie($name, '', $this->getCookieOptions(time() - 3600));
+	}
+
+	private function getCookieOptions(int $expires): array
+	{
+		$path = (string)parse_url((string)($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
+		$path = substr($path, 0, (strrpos($path, '/') ?: 0) + 1) ?: '/';
+
+		return [
+			'expires'  => $expires,
+			'path'     => $path,
+			'secure'   => Uri::getInstance()->isSsl(),
+			'httponly' => true,
+			'samesite' => 'Lax'
+		];
 	}
 
 	/**
@@ -138,6 +184,11 @@ class Media extends CMSPlugin implements SubscriberInterface, ProviderInterface,
 		$default = 'index.php?option=com_media';
 
 		if ($url === '') {
+			return $default;
+		}
+
+		// Backslashes and control characters are normalized by browsers and can be used to point to another host
+		if (preg_match('/[\\\\\x00-\x1f]/', $url) || str_starts_with($url, '//')) {
 			return $default;
 		}
 
@@ -155,6 +206,17 @@ class Media extends CMSPlugin implements SubscriberInterface, ProviderInterface,
 		}
 
 		return $url;
+	}
+
+	/**
+	 * Returns if the current user is allowed to change the configuration of the plugin.
+	 */
+	protected function canEditConfiguration(): bool
+	{
+		$app  = $this->getApplication();
+		$user = $app instanceof CMSApplicationInterface ? $app->getIdentity() : null;
+
+		return $user !== null && ($user->authorise('core.admin') || $user->authorise('core.edit', 'com_plugins'));
 	}
 
 	public function getID()

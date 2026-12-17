@@ -33,6 +33,13 @@ trait LocalMediaTrait
 			return $this->fetchUrl($path);
 		}
 
-		return rtrim(Uri::root(), '/') . $this->download($this->getFile($path), $this->getConfig());
+		$file = $this->getFile($path);
+
+		// Files which are not allowed to be stored locally are served from the remote location
+		if (!$this->isAllowedLocalExtension((string)$file->extension)) {
+			return $this->fetchUrl($path);
+		}
+
+		return rtrim(Uri::root(), '/') . $this->download($file, $this->getConfig());
 	}
 }

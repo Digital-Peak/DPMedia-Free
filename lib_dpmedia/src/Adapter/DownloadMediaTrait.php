@@ -7,6 +7,7 @@
 
 namespace DigitalPeak\Library\DPMedia\Adapter;
 
+use Joomla\CMS\Component\ComponentHelper;
 use Joomla\CMS\Uri\Uri;
 use Joomla\Filesystem\Folder;
 use Joomla\Filesystem\Path;
@@ -47,6 +48,10 @@ trait DownloadMediaTrait
 	 */
 	public function download(\stdClass $file, Registry $config): string
 	{
+		if (!$this->isAllowedLocalExtension((string)$file->extension)) {
+			throw new \Exception('The file extension ' . $file->extension . ' is not allowed to be stored locally.');
+		}
+
 		$filePath = $this->getMediaPath($file, $config);
 
 		// Set the timezone to UTC for filemtime
@@ -72,12 +77,40 @@ trait DownloadMediaTrait
 	}
 
 	/**
+	 * Returns if a file with the given extension is allowed to be stored in the local filesystem.
+	 * Remote files can be created by people who don't have access to the site, so only the media
+	 * extensions which are allowed to be uploaded in the media manager can be stored locally.
+	 */
+	public function isAllowedLocalExtension(string $extension): bool
+	{
+		$extension = strtolower(trim($extension));
+		if ($extension === '') {
+			return false;
+		}
+
+		$params  = ComponentHelper::getParams('com_media');
+		$allowed = array_map(
+			static fn (string $ext): string => strtolower(trim($ext)),
+			explode(',', (string)$params->get('restrict_uploads_extensions', 'bmp,gif,jpg,jpeg,png,webp,avif,ico,mp3,mp4,odg,odp,ods,odt,pdf,ppt,txt,xcf,xls,csv'))
+		);
+
+		// Never allow extensions which can be executed by the web server
+		$forbidden = ['php', 'phtml', 'php3', 'php4', 'php5', 'php7', 'php8', 'phps', 'phar', 'pht', 'pl', 'py', 'cgi', 'asp', 'aspx', 'jsp', 'sh', 'shtml', 'htaccess', 'htm', 'html', 'svg', 'js'];
+
+		return \in_array($extension, $allowed, true) && !\in_array($extension, $forbidden, true);
+	}
+
+	/**
 	 * Generates a thumbnail in the thumbnail path from the config. Fallback is default file in media.
 	 */
 	protected function generateThumb(\stdclass $file, Registry $config): string
 	{
 		if ($file->type !== 'file' || !\in_array(strtolower((string)$file->extension), $this->supportedThumbnailImageFormats)) {
 			return '';
+		}
+
+		if (!$this->isAllowedLocalExtension((string)$file->extension)) {
+			return rtrim(Uri::root(), '/') . '/media/lib_dpmedia/images/default.jpg';
 		}
 
 		$thumbConfig = new Registry([
